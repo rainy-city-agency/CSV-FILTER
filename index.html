@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CSV Filter & Translate — Single HTML Page</title>
+  <style>
+    :root{--bg:#f6f7f9;--card:#fff;--text:#111;--muted:#6b7280;--accent:#111}
+    html,body{height:100%}
+    body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Cantarell,Noto Sans,sans-serif}
+    .wrap{min-height:100%;display:grid;place-items:center;padding:24px}
+    .card{background:var(--card);width:min(920px,100%);border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.06);padding:24px}
+    h1{margin:0 0 8px;font-size:24px}
+    p.desc{margin:0 0 16px;color:var(--muted)}
+    .box{border:2px dashed #d1d5db;border-radius:16px;padding:20px;text-align:center;margin-bottom:12px}
+    input[type="file"]{width:100%}
+    .row{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
+    .row > *{flex:1 1 220px}
+    .controls{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+    button{background:var(--accent);color:#fff;border:0;border-radius:14px;padding:12px 16px;font-weight:600;cursor:pointer;box-shadow:0 6px 16px rgba(0,0,0,.08)}
+    button[disabled]{opacity:.55;cursor:not-allowed}
+    label.small{font-size:14px;color:var(--text);display:flex;align-items:center;gap:8px}
+    .status{margin-top:10px;color:var(--muted);font-size:14px}
+    .hint{font-size:12px;color:var(--muted)}
+    .select{padding:10px;border:1px solid #e5e7eb;border-radius:10px;background:#fff}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Thursday Boots CSV Filter</h1>
+      <p class="desc">Upload a CSV. </p>
+
+      <div class="box">
+        <input id="file" type="file" accept=".csv,text/csv" />
+        <div class="hint">Supports comma, tab, or semicolon delimiters. Header row required.</div>
+      </div>
+
+      <div class="controls">
+         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <label class="small" for="delimiter">Delimiter:</label>
+          <select id="delimiter" class="select">
+            <option value="auto" selected>Auto‑detect</option>
+            <option value=",">Comma (,)</option>
+            <option value="\t">Tab</option>
+            <option value=";">Semicolon (;)</option>
+          </select>
+          <button id="process">Process &amp; Download</button>
+        </div>
+      </div>
+
+      <div id="status" class="status"></div>
+    </div>
+  </div>
+
+<script>
+(function(){
+  const fileEl = document.getElementById('file');
+  const includeAllEl = document.getElementById('includeAll');
+  const delimiterEl = document.getElementById('delimiter');
+  const processBtn = document.getElementById('process');
+  const statusEl = document.getElementById('status');
+
+  function setStatus(msg){ statusEl.textContent = msg || ''; }
+
+  processBtn.addEventListener('click', async () => {
+    setStatus('');
+    const file = fileEl.files && fileEl.files[0];
+    if(!file){ setStatus('Please choose a CSV file.'); return; }
+
+    processBtn.disabled = true;
+    setStatus('Reading file…');
+
+    try{
+      const text = await file.text();
+      const delim = delimiterEl.value === 'auto' ? detectDelimiter(text) : delimiterEl.value;
+
+      // Parse CSV -> array of objects using first row as header
+      const parsed = csvParse(text, { delimiter: delim, header: true, skipEmptyLines: true });
+      if(parsed.errors.length){ console.warn('Parse warnings/errors:', parsed.errors.slice(0,3)); }
+
+      const rows = parsed.data;
+      if(!rows.length){ setStatus('No data rows found. Check your CSV.'); processBtn.disabled=false; return; }
+
+      const includeAll = includeAllEl.checked;
+      const processed = processRows(rows, includeAll);
+
+      // Determine ordered column list
+      const knownOrder = ['Type','Identification','Field','Locale','Market','Status','Default content','Translated content'];
+      const allKeys = new Set();
+      rows.forEach(r=>Object.keys(r).forEach(k=>allKeys.add(k)));
+      processed.forEach(r=>Object.keys(r).forEach(k=>allKeys.add(k)));
+      allKeys.add('Translated content');
+      const fields = [...knownOrder.filter(k=>allKeys.has(k)), ...[...allKeys].filter(k=>!knownOrder.includes(k))];
+
+      const csvOut = csvStringify(processed, { delimiter: delim, columns: fields });
+      downloadCSV(csvOut, 'filtered.csv');
+      setStatus('Done! Your download should begin.');
+    }catch(err){
+      console.error(err);
+      setStatus('Error: ' + (err && err.message || String(err)));
+    }finally{
+      processBtn.disabled = false;
+    }
+  });
+
+  // ===== Core logic =====
+  function normalizeHeader(h){ return String(h||'').replace(/^\uFEFF/, '').trim(); }
+
+  function processRows(rows, includeAll){
+    const out = [];
+    for(const raw of rows){
+      const row = {};
+      for(const k in raw){ row[normalizeHeader(k)] = raw[k]; }
+      const field = String(row['Field'] ?? '').toLowerCase();
+      const matches = field.includes('meta') || field.includes('handle');
+      if(matches){ row['Translated content'] = row['Default content'] ?? ''; }
+      if(includeAll || matches){ out.push(row); }
+    }
+    return out;
+  }
+
+  // ===== CSV utils =====
+  function detectDelimiter(text){
+    const firstLine = (text.split(/\r?\n/)[0] || '');
+    const candidates = [',','\t',';'];
+    const counts = candidates.map(d => (firstLine.match(new RegExp(escapeRegExp(d), 'g'))||[]).length);
+    const max = Math.max.apply(null, counts);
+    const idx = counts.indexOf(max);
+    return candidates[idx] || ',';
+  }
+
+  function escapeRegExp(s){ return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'); }
+
+  // Robust-ish CSV parser with quotes support (RFC 4180-ish)
+  function csvParse(input, opts){
+    const delimiter = opts && opts.delimiter || ',';
+    const header = !!(opts && opts.header);
+    const skipEmptyLines = !!(opts && opts.skipEmptyLines);
+
+    const rows = [];
+    let cur = [];
+    let field = '';
+    let i = 0, inQuotes = false;
+
+    function pushField(){ cur.push(field); field=''; }
+    function pushRow(){ rows.push(cur); cur=[]; }
+
+    while(i < input.length){
+      const ch = input[i];
+      if(inQuotes){
+        if(ch === '"'){
+          if(input[i+1] === '"'){ field += '"'; i += 2; continue; } // escaped quote
+          inQuotes = false; i++; continue;
+        } else {
+          field += ch; i++; continue;
+        }
+      } else {
+        if(ch === '"'){ inQuotes = true; i++; continue; }
+        if(ch === '\n'){
+          pushField(); pushRow(); i++;
+          if(skipEmptyLines){ // trim empty last row
+            while(rows.length && rows[rows.length-1].length===1 && rows[rows.length-1][0]==='') rows.pop();
+          }
+          continue;
+        }
+        if(ch === '\r'){ // handle CRLF
+          if(input[i+1] === '\n'){ i++; }
+          pushField(); pushRow(); i++;
+          if(skipEmptyLines){
+            while(rows.length && rows[rows.length-1].length===1 && rows[rows.length-1][0]==='') rows.pop();
+          }
+          continue;
+        }
+        if(ch === delimiter){ pushField(); i++; continue; }
+        field += ch; i++;
+      }
+    }
+    // last field/row
+    pushField(); if(cur.length>1 || (cur.length===1 && cur[0]!=='')) pushRow();
+
+    let headers = [];
+    const errors = [];
+
+    if(header){
+      if(rows.length === 0){ return { data: [], errors: [{ message: 'No rows' }]}; }
+      headers = rows.shift().map(normalizeHeader);
+      const data = rows.map(r => {
+        const obj = {};
+        for(let j=0;j<headers.length;j++) obj[headers[j]] = r[j] ?? '';
+        return obj;
+      });
+      return { data, errors };
+    } else {
+      return { data: rows, errors };
+    }
+  }
+
+  function needsQuoting(s, delimiter){
+    return s.includes('"') || s.includes('\n') || s.includes('\r') || s.includes(delimiter);
+  }
+
+  function csvStringify(rows, opts){
+    const delimiter = (opts && opts.delimiter) || ',';
+    const columns = (opts && opts.columns) || Object.keys(rows[0] || {});
+    const out = [];
+    // header
+    out.push(columns.map(h => quoteField(h, delimiter)).join(delimiter));
+    // rows
+    for(const row of rows){
+      const line = columns.map(col => quoteField(row[col] ?? '', delimiter)).join(delimiter);
+      out.push(line);
+    }
+    return out.join('\r\n');
+  }
+
+  function quoteField(val, delimiter){
+    let s = String(val);
+    if(needsQuoting(s, delimiter)){
+      s = s.replace(/"/g, '""');
+      return '"' + s + '"';
+    }
+    return s;
+  }
+
+  function downloadCSV(csvText, filename){
+    const blob = new Blob(['\uFEFF' + csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename || 'output.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+  }
+})();
+</script>
+</body>
+</html>
