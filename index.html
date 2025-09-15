@@ -82,7 +82,7 @@
       const rows = parsed.data;
       if(!rows.length){ setStatus('No data rows found. Check your CSV.'); processBtn.disabled=false; return; }
 
-      const includeAll = includeAllEl.checked;
+      const includeAll = false;
       const processed = processRows(rows, includeAll);
 
       // Determine ordered column list
