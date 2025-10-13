@@ -113,10 +113,10 @@
       const row = {};
       for(const k in raw){ row[normalizeHeader(k)] = raw[k]; }
       const field = String(row['Field'] ?? '').toLowerCase();
-      const matches = field.includes('meta') || field.includes('handle');
+      const matches = field.includes('meta') || field.includes('handle') || field.includes('exclude') || field.includes('include') || field.includes('css') || field.includes('type');
       if(matches){ row['Translated content'] = row['Default content'] ?? ''; }
       if(includeAll || matches){ out.push(row); }
-    }
+    } 
     return out;
   }
 
